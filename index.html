@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ru" data-api="0">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Бронирование ресурсов</title>
+<meta name="claude:search" content="Сервис бронирования общих ресурсов: залов, фотографов и оборудования. Недельный календарь, создание и отмена брони, защита от пересечений, уведомления.">
+<style>
+:root{color-scheme:light;--bg:#eef1f6;--card:#fff;--ink:#17233b;--mute:#5d6980;--line:#d9dfea;--accent:#2746c7;--mine:#f2b134;--other:#c9d2ee;--bad:#b3261e;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#121826;--card:#1b2336;--ink:#e8ecf6;--mute:#9aa6c0;--line:#2e3954;--accent:#8aa2ff;--other:#384670;--bad:#ff9a92}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#121826;--card:#1b2336;--ink:#e8ecf6;--mute:#9aa6c0;--line:#2e3954;--accent:#8aa2ff;--other:#384670;--bad:#ff9a92}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+header,.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}header{padding:14px 20px}h1{font-size:22px;margin:0 auto 0 0}h2{font-size:16px;margin:0 0 8px}
+button,input,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:7px 11px}
+button{cursor:pointer}.main{background:var(--accent);color:var(--card);border-color:var(--accent)}:focus-visible{outline:3px solid var(--mine)}
+.layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:16px;padding:0 20px 20px}@media(max-width:700px){.layout{grid-template-columns:1fr}}
+.res{display:block;width:100%;text-align:left;margin-bottom:6px}.res[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 4px 0 var(--accent)}small{color:var(--mute);display:block}
+.scroll{overflow:auto;height:62vh;background:var(--card);border:1px solid var(--line);border-radius:8px}
+.week{display:grid;grid-template-columns:48px repeat(7,minmax(90px,1fr));min-width:680px}
+.head{position:sticky;top:0;background:var(--card);z-index:2;padding:8px;border-bottom:1px solid var(--line);font-weight:600}
+.col{position:relative;height:960px;border-left:1px solid var(--line);cursor:pointer;background:repeating-linear-gradient(transparent 0 39px,var(--line) 39px 40px)}
+.hours div{height:40px;font-size:12px;color:var(--mute);text-align:right;padding-right:6px}
+.ev{position:absolute;left:3px;right:3px;overflow:hidden;background:var(--other);border:0;text-align:left;padding:2px 6px;font-size:12px;min-height:18px}.ev.mine{background:var(--mine);color:#17233b}
+dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:10px;width:min(420px,92vw)}dialog::backdrop{background:#0008}
+label{display:block;margin:0 0 10px}label>input,label>select{display:block;width:100%}label input[type=checkbox]{margin-right:6px}
+#msg{color:var(--bad);min-height:1.4em}ul{padding-left:18px}
+</style>
+</head>
+<body>
+<header><h1>Бронирование ресурсов</h1><span id="who"></span><span id="tools" class="bar"></span></header>
+<div class="layout" id="app" hidden>
+<aside><h2>Ресурсы</h2><div id="list"></div></aside>
+<main>
+<div class="bar" style="margin-bottom:10px"><button id="prev" aria-label="Предыдущая неделя">‹</button><button id="today">Сегодня</button><button id="next" aria-label="Следующая неделя">›</button><b id="range"></b><button class="main" id="add" style="margin-left:auto">Забронировать</button></div>
+<div class="scroll" id="scroll"><div class="week" id="week"></div></div>
+<small>Нажмите на свободное время, чтобы забронировать. Ваши брони выделены жёлтым.</small>
+</main></div>
+<dialog id="dlg"></dialog>
+<script>
+const API=document.documentElement.dataset.api==='1';
+const $=id=>document.getElementById(id);
+function el(tag,props={},...kids){const n=Object.assign(document.createElement(tag),props);n.append(...kids);return n}
+let token='';try{token=sessionStorage.getItem('t')||''}catch(e){}
+let me,users=[],resources=[],current,offset=0;
+
+// Демо-данные: работают в памяти, когда backend не подключён
+const at=(d,h)=>{const x=monday();x.setDate(x.getDate()+d);x.setHours(h);return x.toISOString()};
+function monday(){const d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()-(d.getDay()+6)%7+offset*7);return d}
+const demo={me:{id:1,name:'Даниил',is_admin:true,calendar_token:'demo'},
+users:[{id:1,name:'Даниил'},{id:2,name:'Анна'},{id:3,name:'Игорь'}],
+resources:[{id:1,name:'Конференц-зал «Север»',type:'зал',responsible_id:2},{id:2,name:'Фотограф',type:'специалист',responsible_id:3},{id:3,name:'Проектор',type:'оборудование',responsible_id:1}],
+bookings:[{id:1,resource_id:1,owner_id:2,title:'Планёрка',start:at(0,10),end:at(0,11)},{id:2,resource_id:1,owner_id:1,title:'Защита проекта',start:at(2,13),end:at(2,15)},{id:3,resource_id:1,owner_id:3,title:'Собеседование',start:at(3,9),end:at(3,12)},{id:4,resource_id:2,owner_id:2,title:'Фото команды',start:at(4,14),end:at(4,16)}],notes:[]};
+let seq=10;
+function mock(path,method,body){
+  const [p,q]=path.split('?'),[,root,id]=p.split('/'),s=new URLSearchParams(q);
+  if(p==='/users/me')return demo.me;
+  if(root==='users')return demo.users;
+  if(root==='notifications')return demo.notes;
+  const list=demo[root];
+  if(method==='DELETE'){list.splice(list.findIndex(x=>x.id==id),1);if(root==='bookings')demo.notes.unshift({text:'Бронирование отменено'});return null}
+  if(method==='POST'){
+    if(root==='bookings'){
+      if(new Date(body.start)<new Date())throw Error('Нельзя бронировать прошедшее время');
+      if(list.some(b=>b.resource_id===body.resource_id&&new Date(b.start)<new Date(body.end)&&new Date(b.end)>new Date(body.start)))throw Error('Ресурс уже забронирован на это время');
+      demo.notes.unshift({text:`Бронирование «${body.title}» создано`})}
+    list.push({id:++seq,owner_id:1,...body});return null}
+  return root==='bookings'?list.filter(b=>b.resource_id==s.get('resource_id')&&new Date(b.start)<new Date(s.get('end'))&&new Date(b.end)>new Date(s.get('start'))):list;
+}
+async function api(path,method='GET',body){
+  if(!API)return mock(path,method,body);
+  const form=body instanceof URLSearchParams,headers={};
+  if(token)headers.Authorization='Bearer '+token;
+  if(body&&!form)headers['Content-Type']='application/json';
+  const r=await fetch(path,{method,headers,body:body&&(form?body:JSON.stringify(body))});
+  if(r.status===401&&path!=='/auth/login'){token='';login()}
+  const data=r.status===204?null:await r.json();
+  if(!r.ok){const d=data.detail;throw Error(typeof d==='string'?d:d.message||d.map(e=>e.loc.at(-1)+': '+e.msg).join('; '))}
+  return data;
+}
+
+// Диалог: title, поля, кнопка действия
+function open(title,fields,action,label,closable=true){
+  const msg=el('div',{id:'msg',role:'alert'}),bar=el('div',{className:'bar'});
+  if(action)bar.append(el('button',{className:'main',textContent:label,onclick:async()=>{try{await action();}catch(e){msg.textContent=e.message}}}));
+  if(closable)bar.append(el('button',{textContent:'Закрыть',onclick:()=>$('dlg').close()}));
+  $('dlg').replaceChildren(el('h2',{textContent:title}),...fields,msg,bar);
+  $('dlg').oncancel=e=>{if(!closable)e.preventDefault()};
+  if(!$('dlg').open)$('dlg').showModal();
+}
+const input=(text,type='text',value='')=>{const i=el('input',{type,value});return[el('label',{},text,i),i]};
+const select=(text,items,value)=>{const i=el('select',{},...items.map(x=>el('option',{value:x.id,textContent:x.name})));if(value)i.value=value;return[el('label',{},text,i),i]};
+
+function login(){
+  const[a,mail]=input('Email','email'),[b,pass]=input('Пароль (от 8 символов)','password'),[c,name]=input('Имя (только для регистрации)');
+  const enter=async()=>{token=(await api('/auth/login','POST',new URLSearchParams({username:mail.value,password:pass.value}))).access_token;try{sessionStorage.setItem('t',token)}catch(e){}$('dlg').close();await start()};
+  const reg=el('button',{textContent:'Зарегистрироваться',onclick:async()=>{try{await api('/auth/register','POST',{email:mail.value,password:pass.value,name:name.value});await enter()}catch(e){$('msg').textContent=e.message}}});
+  open('Вход',[a,b,c,reg],enter,'Войти',false);
+}
+
+function bookingForm(day=new Date(Date.now()+86400000),hour=10){
+  if(!current)return;
+  const pad=n=>String(n).padStart(2,'0');
+  const[a,title]=input('Название'),[b,date]=input('Дата','date',`${day.getFullYear()}-${pad(day.getMonth()+1)}-${pad(day.getDate())}`);
+  const[c,from]=input('Начало','time',pad(hour)+':00'),[d,to]=input('Окончание','time',hour<23?pad(hour+1)+':00':'23:59');
+  const boxes=users.filter(u=>u.id!==me.id).map(u=>el('input',{type:'checkbox',value:u.id}));
+  const people=users.filter(u=>u.id!==me.id).map((u,i)=>el('label',{},boxes[i],u.name));
+  open('Забронировать: '+current.name,[a,b,c,d,...(people.length?[el('b',{textContent:'Участники'}),...people]:[])],async()=>{
+    if(!title.value.trim())throw Error('Введите название');
+    const s=new Date(date.value+'T'+from.value),e=new Date(date.value+'T'+to.value);
+    if(!(e>s))throw Error('Окончание должно быть позже начала');
+    await api('/bookings','POST',{resource_id:current.id,title:title.value,start:s.toISOString(),end:e.toISOString(),participant_ids:boxes.filter(x=>x.checked).map(x=>+x.value)});
+    $('dlg').close();await draw();
+  },'Забронировать');
+}
+function details(b){
+  const owner=users.find(u=>u.id===b.owner_id)?.name,t=x=>new Date(x).toLocaleString('ru',{dateStyle:'short',timeStyle:'short'});
+  const can=me.is_admin||[b.owner_id,current.responsible_id].includes(me.id);
+  open(b.title,[el('p',{textContent:`${t(b.start)} – ${t(b.end)}`}),el('p',{textContent:'Автор: '+owner})],can&&(async()=>{await api('/bookings/'+b.id,'DELETE');$('dlg').close();await draw()}),'Отменить бронь');
+}
+function resourceForm(){
+  const[a,name]=input('Название'),[b,type]=input('Тип (зал, техника, специалист)'),[c,resp]=select('Ответственный',users,me.id);
+  open('Новый ресурс',[a,b,c],async()=>{await api('/resources','POST',{name:name.value,type:type.value,responsible_id:+resp.value});$('dlg').close();await load()},'Добавить ресурс');
+}
+
+async function draw(){
+  $('list').replaceChildren(...resources.map(r=>el('button',{className:'res',ariaPressed:String(r===current),onclick:()=>{current=r;draw()}},r.name,el('small',{textContent:r.type+', отв. '+(users.find(u=>u.id===r.responsible_id)?.name||'не назначен')}))));
+  if(me.is_admin){$('list').append(el('button',{textContent:'+ Добавить ресурс',onclick:resourceForm}));
+    if(current)$('list').append(el('button',{textContent:'Удалить выбранный',onclick:()=>open('Удалить ресурс?',[el('p',{textContent:current.name+'. Будущие брони отменятся.'})],async()=>{await api('/resources/'+current.id,'DELETE');$('dlg').close();await load()},'Удалить')}))}
+  const first=monday(),days=[...Array(8)].map((_,i)=>{const d=new Date(first);d.setDate(d.getDate()+i);return d});
+  const fmt=(d,o)=>d.toLocaleDateString('ru',o);
+  $('range').textContent=fmt(first,{day:'numeric',month:'long'})+' – '+fmt(days[6],{day:'numeric',month:'long'});
+  const list=current?await api(`/bookings?resource_id=${current.id}&start=${first.toISOString()}&end=${days[7].toISOString()}`):[];
+  const cols=days.slice(0,7).map((d,i)=>{
+    const col=el('div',{className:'col',onclick:e=>bookingForm(d,Math.min(23,Math.floor((e.clientY-col.getBoundingClientRect().top)/40)))});
+    for(const b of list){
+      const s=Math.max(new Date(b.start),d),f=Math.min(new Date(b.end),days[i+1]);if(f<=s)continue;
+      const ev=el('button',{className:'ev'+(b.owner_id===me.id?' mine':''),textContent:new Date(b.start).toLocaleTimeString('ru',{timeStyle:'short'})+' '+b.title,onclick:e=>{e.stopPropagation();details(b)}});
+      ev.style.top=(s-d)/36e5*40+'px';ev.style.height=(f-s)/36e5*40-2+'px';col.append(ev)}
+    return col});
+  $('week').replaceChildren(el('div',{className:'head'}),...days.slice(0,7).map(d=>el('div',{className:'head',textContent:fmt(d,{weekday:'short',day:'numeric'})})),el('div',{className:'hours'},...[...Array(24)].map((_,h)=>el('div',{textContent:h+':00'}))),...cols);
+}
+async function load(){resources=await api('/resources');current=resources.find(r=>r.id===current?.id)||resources[0];await draw()}
+async function start(){
+  me=await api('/users/me');users=await api('/users');
+  $('app').hidden=false;$('who').textContent=me.name+(API?'':' (демо)');
+  $('tools').replaceChildren(
+    el('button',{textContent:'Уведомления',onclick:async()=>{const n=await api('/notifications');open('Уведомления',[n.length?el('ul',{},...n.map(x=>el('li',{textContent:x.text}))):el('p',{textContent:'Пока пусто. Уведомление появится после бронирования.'})])}}),
+    el('button',{textContent:'Мой календарь',onclick:()=>open('Подписка на календарь',[el('p',{textContent:API?'Добавьте эту ссылку в Google Calendar или Outlook:':'В демо ссылка не работает. С backend она выглядит так:'}),el('input',{readOnly:true,value:(API?location.origin:'http://localhost:8000')+'/calendar/'+me.calendar_token+'.ics',style:'width:100%'})])}));
+  if(API)$('tools').append(el('button',{textContent:'Выйти',onclick:()=>{try{sessionStorage.removeItem('t')}catch(e){}location.reload()}}));
+  await load();$('scroll').scrollTop=320;
+}
+$('prev').onclick=()=>{offset--;draw()};$('next').onclick=()=>{offset++;draw()};$('today').onclick=()=>{offset=0;draw()};$('add').onclick=()=>bookingForm();
+if(API&&!token)login();else start().catch(()=>login());
+</script>
+</body></html>
